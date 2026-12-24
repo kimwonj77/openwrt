@@ -24,6 +24,49 @@ buffalo_initial_setup()
 	ubiformat /dev/mtd$mtdnum -y
 }
 
+hr08_do_upgrade() {
+	local active target stock flags
+
+	active="$(fw_printenv -n bootpart 2>/dev/null)"
+	target="$(find_mtd_index ubi)"
+	stock="$(find_mtd_index ubi2)"
+	[ -n "$target" ] && [ -n "$stock" ] && [ "$target" != "$stock" ] || {
+		echo "HR08: missing UBI partition"
+		return 1
+	}
+	flags="$(cat "/sys/class/mtd/mtd$target/flags")"
+	[ "$((flags & 0x400))" -ne 0 ] &&
+		[ "$(get_magic_long "/dev/mtd$stock")" = 55424923 ] || {
+		echo "HR08: target is read-only or stock bank is unavailable"
+		return 1
+	}
+	case "$active" in
+	1)
+		grep -qw 'bootpart=1' /proc/cmdline || return 1
+		;;
+	2) ;;
+	*)
+		echo "HR08: unknown boot partition"
+		return 1
+		;;
+	esac
+
+	# Keep the stock bank selected while writing the OpenWrt bank.
+	fw_setenv bootpart 2 &&
+		[ "$(fw_printenv -n bootpart 2>/dev/null)" = 2 ] || return 1
+	CI_UBIPART=ubi
+	CI_KERNPART=kernel
+	CI_ROOTPART=rootfs
+	CI_SKIP_KERNEL_MTD=1
+	nand_do_flash_file "$1" && nand_do_restore_config || nand_do_upgrade_failed
+	fw_setenv bootpart 1 &&
+		[ "$(fw_printenv -n bootpart 2>/dev/null)" = 1 ] || nand_do_upgrade_failed
+	sync
+	echo "sysupgrade successful"
+	umount -a
+	reboot -f
+}
+
 jiorouter_initial_setup()
 {
 	[ "$(rootfs_type)" = "tmpfs" ] || return 0
@@ -347,6 +390,9 @@ platform_do_upgrade() {
 			;;
 		esac
 		nand_do_upgrade "$1"
+		;;
+	h1radio,hr08-407h)
+		hr08_do_upgrade "$1"
 		;;
 	mercusys,h90x-v1|\
 	mercusys,mr80x-v3|\
